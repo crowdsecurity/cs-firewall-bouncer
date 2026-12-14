@@ -110,17 +110,25 @@ func (pf *pf) reset() {
 	pf.decisionsToDelete = make([]*models.Decision, 0)
 }
 
-func (pf *pf) commitDeletedDecisions() error {
-	ipv4decisions := make([]*models.Decision, 0)
-	ipv6decisions := make([]*models.Decision, 0)
+// splitByFamily separates decisions by IP family. It doesn't look at which
+// families are enabled: that is up to the caller, so that a decision of a
+// disabled family is never sent to the other family's table.
+func splitByFamily(decisions []*models.Decision) ([]*models.Decision, []*models.Decision) {
+	var ipv4, ipv6 []*models.Decision
 
-	for _, d := range pf.decisionsToDelete {
-		if strings.Contains(*d.Value, ":") && pf.inet6 != nil {
-			ipv6decisions = append(ipv6decisions, d)
-		} else if pf.inet != nil {
-			ipv4decisions = append(ipv4decisions, d)
+	for _, d := range decisions {
+		if strings.Contains(*d.Value, ":") {
+			ipv6 = append(ipv6, d)
+		} else {
+			ipv4 = append(ipv4, d)
 		}
 	}
+
+	return ipv4, ipv6
+}
+
+func (pf *pf) commitDeletedDecisions() error {
+	ipv4decisions, ipv6decisions := splitByFamily(pf.decisionsToDelete)
 
 	if len(ipv6decisions) > 0 {
 		if pf.inet6 == nil {
@@ -142,16 +150,7 @@ func (pf *pf) commitDeletedDecisions() error {
 }
 
 func (pf *pf) commitAddedDecisions() error {
-	ipv4decisions := make([]*models.Decision, 0)
-	ipv6decisions := make([]*models.Decision, 0)
-
-	for _, d := range pf.decisionsToAdd {
-		if strings.Contains(*d.Value, ":") && pf.inet6 != nil {
-			ipv6decisions = append(ipv6decisions, d)
-		} else if pf.inet != nil {
-			ipv4decisions = append(ipv4decisions, d)
-		}
-	}
+	ipv4decisions, ipv6decisions := splitByFamily(pf.decisionsToAdd)
 
 	if len(ipv6decisions) > 0 {
 		if pf.inet6 == nil {
