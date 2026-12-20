@@ -61,22 +61,25 @@ func (c *nftContext) collectDroppedPackets() (map[string]uint64, map[string]uint
 }
 
 func (c *nftContext) collectActiveBannedIPs() (map[string]int, error) {
-	// Find the size of the set we have created
+	return c.countBannedIPs(c.conn.GetSetElements)
+}
+
+// countBannedIPs returns the number of elements of every set we manage, keyed by origin.
+// In set-only mode all sets are reported under the blacklists name.
+func (c *nftContext) countBannedIPs(getElements func(*nftables.Set) ([]nftables.SetElement, error)) (map[string]int, error) {
 	ret := make(map[string]int)
 
 	for origin, set := range c.sets {
-		setContent, err := c.conn.GetSetElements(set)
+		setContent, err := getElements(set)
 		if err != nil {
 			return nil, fmt.Errorf("can't get set elements for %s: %w", set.Name, err)
 		}
 
 		if c.setOnly {
-			ret[c.blacklists] = len(setContent)
+			ret[c.blacklists] += len(setContent)
 		} else {
 			ret[origin] = len(setContent)
 		}
-
-		return ret, nil
 	}
 
 	return ret, nil
