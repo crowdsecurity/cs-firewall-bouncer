@@ -3,9 +3,12 @@
 package nftables
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/nftables"
@@ -61,12 +64,152 @@ func (c *nftContext) collectDroppedPackets() (map[string]uint64, map[string]uint
 	return droppedPackets, droppedBytes, processedPackets, processedBytes, nil
 }
 
-func (c *nftContext) collectActiveBannedIPs() (map[string]int, error) {
-	return c.countBannedIPs(c.conn.GetSetElements)
+// banCountRefreshInterval is the delay between the end of a refresh of the
+// per-origin banned IP counts and the start of the next one.
+//
+// Counting the elements of a set requires dumping all of it from the kernel,
+// which takes seconds for sets with 100k+ entries. It must not happen on the
+// Prometheus scrape path, so the counts are refreshed in the background: the
+// reported counts are at most this interval plus the duration of one refresh old.
+const banCountRefreshInterval = time.Minute
+
+// banCountCache holds the last known number of banned IPs per origin.
+// The zero value is ready to use.
+type banCountCache struct {
+	mu      sync.RWMutex
+	counts  map[string]int // nil until the first refresh has succeeded
+	started bool
+	stopped bool
+	cancel  context.CancelFunc
+	first   chan struct{} // closed once the first refresh has completed
+	done    chan struct{} // closed when the refresh goroutine has exited
+}
+
+// collectActiveBannedIPs returns the last known banned IP count per origin.
+//
+// The refresh goroutine is started by the first call, so nothing is counted if
+// metrics are never collected. That call waits for the first refresh; the others
+// never wait for the kernel. It returns nil if there is no count yet (first
+// refresh failed) or the backend is shut down.
+func (c *nftContext) collectActiveBannedIPs() map[string]int {
+	if first := c.startBannedIPsRefresher(); first != nil {
+		<-first
+	}
+
+	c.banned.mu.RLock()
+	defer c.banned.mu.RUnlock()
+
+	return maps.Clone(c.banned.counts)
+}
+
+// startBannedIPsRefresher starts the refresh goroutine if needed and returns a
+// channel closed once the first refresh is done (nil if stopped).
+func (c *nftContext) startBannedIPsRefresher() <-chan struct{} {
+	b := &c.banned
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.stopped {
+		return nil
+	}
+
+	if b.started {
+		return b.first
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b.started = true
+	b.cancel = cancel
+	b.first = make(chan struct{})
+	b.done = make(chan struct{})
+
+	go c.refreshBannedIPsLoop(ctx, b.first, b.done)
+
+	return b.first
+}
+
+// stopBannedIPsRefresher stops the refresh goroutine and waits for it to exit,
+// so that no dump is running when the table is removed. At most one set dump is waited for.
+func (c *nftContext) stopBannedIPsRefresher() {
+	b := &c.banned
+
+	b.mu.Lock()
+	b.stopped = true
+	cancel, done := b.cancel, b.done
+	b.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+func (c *nftContext) refreshBannedIPsLoop(ctx context.Context, first, done chan struct{}) {
+	defer close(done)
+
+	interval := c.banCountInterval
+	if interval == 0 {
+		interval = banCountRefreshInterval
+	}
+
+	get := c.getSetElements
+	if get == nil {
+		// Use a connection of our own: the one used to commit decisions queues messages.
+		get = (&nftables.Conn{}).GetSetElements
+	}
+
+	// Stop between two set dumps when shutting down.
+	getUnlessStopped := func(s *nftables.Set) ([]nftables.SetElement, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		return get(s)
+	}
+
+	for firstRefresh := true; ; firstRefresh = false {
+		start := time.Now()
+
+		counts, err := c.countBannedIPs(getUnlessStopped)
+		if ctx.Err() != nil {
+			return
+		}
+
+		if err != nil {
+			log.Warnf("can't collect banned IPs for ip%s from nft: %s", c.version, err)
+		}
+
+		if elapsed := time.Since(start); elapsed > interval {
+			log.Warnf("counting banned IPs for ip%s took %s", c.version, elapsed)
+		}
+
+		c.banned.mu.Lock()
+		// A set that could not be read keeps its previous count.
+		for origin, count := range c.banned.counts {
+			if _, ok := counts[origin]; !ok {
+				counts[origin] = count
+			}
+		}
+
+		c.banned.counts = counts
+		c.banned.mu.Unlock()
+
+		if firstRefresh {
+			close(first)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
 }
 
 // countBannedIPs returns the number of elements of every set we manage, keyed by origin.
 // In set-only mode all sets are reported under the blacklists name.
+// A set that cannot be read is left out of the result and reported in the returned error.
 func (c *nftContext) countBannedIPs(getElements func(*nftables.Set) ([]nftables.SetElement, error)) (map[string]int, error) {
 	ret := make(map[string]int)
 
@@ -74,10 +217,13 @@ func (c *nftContext) countBannedIPs(getElements func(*nftables.Set) ([]nftables.
 	sets := maps.Clone(c.sets)
 	c.setsMu.RUnlock()
 
+	var errs []error
+
 	for origin, set := range sets {
 		setContent, err := getElements(set)
 		if err != nil {
-			return nil, fmt.Errorf("can't get set elements for %s: %w", set.Name, err)
+			errs = append(errs, fmt.Errorf("can't get set elements for %s: %w", set.Name, err))
+			continue
 		}
 
 		if c.setOnly {
@@ -87,7 +233,7 @@ func (c *nftContext) countBannedIPs(getElements func(*nftables.Set) ([]nftables.
 		}
 	}
 
-	return ret, nil
+	return ret, errors.Join(errs...)
 }
 
 func (c *nftContext) collectDropped() (map[string]uint64, map[string]uint64, uint64, uint64, map[string]int) {
@@ -100,12 +246,7 @@ func (c *nftContext) collectDropped() (map[string]uint64, map[string]uint64, uin
 		log.Errorf("can't collect dropped packets for ip%s from nft: %s", c.version, err)
 	}
 
-	banned, err := c.collectActiveBannedIPs()
-	if err != nil {
-		log.Errorf("can't collect total banned IPs for ip%s from nft: %s", c.version, err)
-	}
-
-	return droppedPackets, droppedBytes, processedPackets, processedBytes, banned
+	return droppedPackets, droppedBytes, processedPackets, processedBytes, c.collectActiveBannedIPs()
 }
 
 func getOriginForList(origin string) string {

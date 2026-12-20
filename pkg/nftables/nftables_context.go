@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
@@ -44,9 +45,13 @@ type nftContext struct {
 	tableName     string
 	setOnly       bool
 
-	// setsMu protects sets: it is written when a new origin is seen while
-	// metrics collection reads it from other goroutines.
+	// setsMu protects sets against concurrent reads by the background banned IP counter.
 	setsMu sync.RWMutex
+	// banned caches the number of banned IPs per origin for metrics.
+	banned banCountCache
+	// banCountInterval and getSetElements can be overridden in tests.
+	banCountInterval time.Duration
+	getSetElements   func(*nftables.Set) ([]nftables.SetElement, error)
 }
 
 // convert a binary representation of an IP (4 or 16 bytes) to a string.
@@ -429,6 +434,8 @@ func (c *nftContext) shutDown() error {
 	if c.conn == nil {
 		return nil
 	}
+
+	c.stopBannedIPsRefresher()
 
 	if c.setOnly {
 		// Flush blacklist4 set empty
