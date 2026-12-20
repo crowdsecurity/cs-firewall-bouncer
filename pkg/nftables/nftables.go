@@ -150,7 +150,9 @@ func (n *nft) createSetAndRuleForOrigin(ctx *nftContext, origin string) error {
 			HasTimeout:   true,
 		}
 
+		ctx.setsMu.Lock()
 		ctx.sets[origin] = set
+		ctx.setsMu.Unlock()
 
 		if err := ctx.conn.AddSet(set, []nftables.SetElement{}); err != nil {
 			return err

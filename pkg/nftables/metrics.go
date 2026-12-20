@@ -4,6 +4,7 @@ package nftables
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -69,7 +70,11 @@ func (c *nftContext) collectActiveBannedIPs() (map[string]int, error) {
 func (c *nftContext) countBannedIPs(getElements func(*nftables.Set) ([]nftables.SetElement, error)) (map[string]int, error) {
 	ret := make(map[string]int)
 
-	for origin, set := range c.sets {
+	c.setsMu.RLock()
+	sets := maps.Clone(c.sets)
+	c.setsMu.RUnlock()
+
+	for origin, set := range sets {
 		setContent, err := getElements(set)
 		if err != nil {
 			return nil, fmt.Errorf("can't get set elements for %s: %w", set.Name, err)

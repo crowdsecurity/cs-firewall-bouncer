@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
@@ -42,6 +43,10 @@ type nftContext struct {
 	chainName     string
 	tableName     string
 	setOnly       bool
+
+	// setsMu protects sets: it is written when a new origin is seen while
+	// metrics collection reads it from other goroutines.
+	setsMu sync.RWMutex
 }
 
 // convert a binary representation of an IP (4 or 16 bytes) to a string.
@@ -161,7 +166,9 @@ func (c *nftContext) initSetOnly() error {
 		}
 	}
 
+	c.setsMu.Lock()
 	c.sets[c.blacklists] = set
+	c.setsMu.Unlock()
 	log.Debugf("nftables: ip%s set '%s' configured", c.version, c.blacklists)
 
 	return nil
