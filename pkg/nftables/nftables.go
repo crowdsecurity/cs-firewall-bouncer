@@ -33,7 +33,27 @@ type nft struct {
 	Hooks             []string
 }
 
+// validateDenyAction rejects the actions that can't be used in a nftables rule.
+// Doing it at startup matters: a rule that can't be created means nothing is blocked.
+func validateDenyAction(action string) error {
+	switch strings.ToUpper(action) {
+	case "", "DROP", "REJECT":
+		return nil
+	default:
+		return fmt.Errorf("invalid deny_action '%s', must be one of DROP, REJECT", action)
+	}
+}
+
 func NewNFTables(config *cfg.BouncerConfig) (*nft, error) {
+	ipv4, ipv6 := config.Nftables.Ipv4, config.Nftables.Ipv6
+
+	// in set-only mode the rules, and thus the action, belong to the user
+	if (*ipv4.Enabled && !ipv4.SetOnly) || (*ipv6.Enabled && !ipv6.SetOnly) {
+		if err := validateDenyAction(config.DenyAction); err != nil {
+			return nil, err
+		}
+	}
+
 	ret := &nft{
 		v4:            NewNFTV4Context(config),
 		v6:            NewNFTV6Context(config),
