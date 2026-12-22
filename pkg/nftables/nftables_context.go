@@ -159,6 +159,13 @@ func (c *nftContext) initSetOnly() error {
 		if err := c.conn.Flush(); err != nil {
 			return err
 		}
+	} else {
+		// the set may contain expired decisions from a previous run
+		c.conn.FlushSet(set)
+
+		if err := c.conn.Flush(); err != nil {
+			return fmt.Errorf("nftables: failed to flush set '%s': %w", c.blacklists, err)
+		}
 	}
 
 	c.sets[c.blacklists] = set
@@ -170,10 +177,16 @@ func (c *nftContext) initSetOnly() error {
 func (c *nftContext) initOwnTable(hooks []string) error {
 	log.Debugf("nftables: ip%s own table", c.version)
 
-	c.table = c.conn.AddTable(&nftables.Table{
+	c.table = &nftables.Table{
 		Family: c.tableFamily,
 		Name:   c.tableName,
-	})
+	}
+
+	// Start from an empty table, a previous run may have crashed and left its rules and sets.
+	// Adding it first ensures that the deletion can't fail.
+	c.conn.AddTable(c.table)
+	c.conn.DelTable(c.table)
+	c.conn.AddTable(c.table)
 
 	for _, hook := range hooks {
 		hooknum := HookNameToHookID[hook]
