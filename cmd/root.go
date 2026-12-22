@@ -185,12 +185,6 @@ func Execute() error {
 		return err
 	}
 
-	if err = backend.Init(); err != nil {
-		return err
-	}
-
-	defer backendCleanup(backend)
-
 	bouncer := &csbouncer.StreamBouncer{}
 
 	err = bouncer.ConfigReader(strings.NewReader(configExpanded))
@@ -207,6 +201,14 @@ func Execute() error {
 		log.Info("config is valid")
 		return nil
 	}
+
+	// From here we alter the firewall. This must not happen when testing the configuration,
+	// or we'd remove the rules and sets of a running bouncer.
+	if err = backend.Init(); err != nil {
+		return err
+	}
+
+	defer backendCleanup(backend)
 
 	if bouncer.InsecureSkipVerify != nil {
 		log.Debugf("InsecureSkipVerify is set to %t", *bouncer.InsecureSkipVerify)
