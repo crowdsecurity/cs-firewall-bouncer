@@ -272,23 +272,30 @@ func (c *nftContext) lookupTable() (*nftables.Table, error) {
 	return nil, fmt.Errorf("nftables: could not find table '%s'", c.tableName)
 }
 
-func (c *nftContext) createRule(chain *nftables.Chain, set *nftables.Set,
-	denyLog bool, denyLogPrefix string, denyAction string,
-) (*nftables.Rule, error) {
-	namedCounter := nftables.NamedObj{
+// createSet creates a set, and the counter used by its rules, if they don't exist yet.
+func (c *nftContext) createSet(set *nftables.Set) error {
+	if err := c.conn.AddSet(set, []nftables.SetElement{}); err != nil {
+		return err
+	}
+
+	c.conn.AddObject(&nftables.NamedObj{
 		Table: c.table,
 		Name:  set.Name,
 		Type:  nftables.ObjTypeCounter,
 		Obj:   &expr.Counter{},
-	}
-
-	c.conn.AddObject(&namedCounter)
+	})
 
 	// We flush here because we need to create a reference to the counter in the rule
 	if err := c.conn.Flush(); err != nil {
-		return nil, fmt.Errorf("nftables: failed to flush conn: %w", err)
+		return fmt.Errorf("nftables: failed to create set %s: %w", set.Name, err)
 	}
 
+	return nil
+}
+
+func (c *nftContext) createRule(chain *nftables.Chain, set *nftables.Set,
+	denyLog bool, denyLogPrefix string, denyAction string,
+) (*nftables.Rule, error) {
 	r := &nftables.Rule{
 		Table:    c.table,
 		Chain:    chain,
@@ -311,7 +318,7 @@ func (c *nftContext) createRule(chain *nftables.Chain, set *nftables.Set,
 
 	r.Exprs = append(r.Exprs, &expr.Objref{
 		Type: int(nftables.ObjTypeCounter), // The nftables library does use the ObjType enum here, just cast it
-		Name: namedCounter.Name,
+		Name: set.Name,                     // the counter has the same name as the set
 	})
 
 	if denyLog {

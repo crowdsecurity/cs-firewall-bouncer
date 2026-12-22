@@ -3,6 +3,7 @@
 package nftables
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -98,6 +99,11 @@ func (n *nft) commitDeletedDecisions() error {
 
 	for _, decision := range n.decisionsToDelete {
 		ip := net.ParseIP(*decision.Value)
+		if ip == nil {
+			log.Debugf("not deleting %s since it's not an IP", *decision.Value)
+			continue
+		}
+
 		if _, ok := banned[ip.String()]; !ok {
 			log.Debugf("not deleting %s since it's not in the set", ip)
 			continue
@@ -140,32 +146,49 @@ func (n *nft) commitDeletedDecisions() error {
 }
 
 func (n *nft) createSetAndRuleForOrigin(ctx *nftContext, origin string) error {
-	if _, ok := ctx.sets[origin]; !ok {
-		// First time we see this origin, create the rule/set for all hooks
-		set := &nftables.Set{
-			Name:         fmt.Sprintf("%s-%s", ctx.blacklists, origin),
-			Table:        ctx.table,
-			KeyType:      ctx.typeIPAddr,
-			KeyByteOrder: binaryutil.BigEndian,
-			HasTimeout:   true,
-		}
+	if _, ok := ctx.sets[origin]; ok {
+		return nil
+	}
 
-		ctx.sets[origin] = set
+	// First time we see this origin, create the rule/set for all hooks
+	set := &nftables.Set{
+		Name:         fmt.Sprintf("%s-%s", ctx.blacklists, origin),
+		Table:        ctx.table,
+		KeyType:      ctx.typeIPAddr,
+		KeyByteOrder: binaryutil.BigEndian,
+		HasTimeout:   true,
+	}
 
-		if err := ctx.conn.AddSet(set, []nftables.SetElement{}); err != nil {
+	if err := ctx.createSet(set); err != nil {
+		return err
+	}
+
+	rules := make([]*nftables.Rule, 0, len(ctx.chains))
+
+	for _, chain := range ctx.chains {
+		rule, err := ctx.createRule(chain, set, n.DenyLog, n.DenyLogPrefix, n.DenyAction)
+		if err != nil {
 			return err
 		}
 
-		for _, chain := range ctx.chains {
-			rule, err := ctx.createRule(chain, set, n.DenyLog, n.DenyLogPrefix, n.DenyAction)
-			if err != nil {
-				return err
-			}
-
-			ctx.conn.AddRule(rule)
-			log.Infof("Created set and rule for origin %s and type %s in chain %s", origin, ctx.typeIPAddr.Name, chain.Name)
-		}
+		rules = append(rules, rule)
 	}
+
+	for _, rule := range rules {
+		ctx.conn.AddRule(rule)
+	}
+
+	// Don't leave the rules pending: they would be lost if the elements sent with them are refused.
+	if err := ctx.conn.Flush(); err != nil {
+		return fmt.Errorf("nftables: failed to create the rules for set %s: %w", set.Name, err)
+	}
+
+	for _, rule := range rules {
+		log.Infof("Created set and rule for origin %s and type %s in chain %s", origin, ctx.typeIPAddr.Name, rule.Chain.Name)
+	}
+
+	// Only remember the set when its rules are active, otherwise we'd fill a set that blocks nothing.
+	ctx.sets[origin] = set
 
 	return nil
 }
@@ -179,10 +202,18 @@ func (n *nft) commitAddedDecisions() error {
 	ip4 := make(map[string][]nftables.SetElement, 0)
 	ip6 := make(map[string][]nftables.SetElement, 0)
 
+	// A failure for an origin must not prevent the others from being blocked.
+	var errs error
+
 	n.decisionsToAdd = normalizedDecisions(n.decisionsToAdd)
 
 	for _, decision := range n.decisionsToAdd {
 		ip := net.ParseIP(*decision.Value)
+		if ip == nil {
+			log.Warnf("not adding %s since it's not an IP", *decision.Value)
+			continue
+		}
+
 		if _, ok := banned[ip.String()]; ok {
 			log.Debugf("not adding %s since it's already in the set", ip)
 			continue
@@ -211,9 +242,9 @@ func (n *nft) commitAddedDecisions() error {
 				ip6[origin] = append(ip6[origin], nftables.SetElement{Timeout: t, Key: ip.To16()})
 
 				if !n.v6.setOnly {
-					err := n.createSetAndRuleForOrigin(n.v6, origin)
-					if err != nil {
-						return err
+					if err := n.createSetAndRuleForOrigin(n.v6, origin); err != nil {
+						errs = errors.Join(errs, err)
+						continue
 					}
 				}
 			}
@@ -235,19 +266,15 @@ func (n *nft) commitAddedDecisions() error {
 			ip4[origin] = append(ip4[origin], nftables.SetElement{Timeout: t, Key: ip.To4()})
 
 			if !n.v4.setOnly {
-				err := n.createSetAndRuleForOrigin(n.v4, origin)
-				if err != nil {
-					return err
+				if err := n.createSetAndRuleForOrigin(n.v4, origin); err != nil {
+					errs = errors.Join(errs, err)
+					continue
 				}
 			}
 		}
 	}
 
-	if err := n.v4.addElements(ip4); err != nil {
-		return err
-	}
-
-	return n.v6.addElements(ip6)
+	return errors.Join(errs, n.v4.addElements(ip4), n.v6.addElements(ip6))
 }
 
 func (n *nft) Commit() error {
