@@ -19,6 +19,11 @@ deny_action: DROP
 deny_log: false
 supported_decisions_types:
   - ban
+#to only get some of the decisions from the local API
+#scenarios_containing: ["ssh", "http"]
+#scenarios_not_containing: ["ssh", "http"]
+#scopes: ["Ip", "Range"]
+#origins: ["cscli", "crowdsec"]
 #to change log prefix
 #deny_log_prefix: "crowdsec: "
 #to change the blacklists name
