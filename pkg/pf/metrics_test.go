@@ -32,3 +32,28 @@ block drop in quick inet6 from <crowdsec6_blacklists> to any label "CrowdSec IPv
 	assert.Equal(t, uint64(8), ip6Metrics.packets)
 	assert.Equal(t, uint64(2048), ip6Metrics.bytes)
 }
+
+func TestParseMetricsMultipleRules(t *testing.T) {
+	metricsInput := `block drop in log quick on if0 inet from <crowdsec_blacklists> to any label "CrowdSec IPv4"
+  [ Evaluations: 100000    Packets: 1000       Bytes: 45000          States: 0     ]
+  [ Inserted: uid 0 pid 14219 State Creations: 0     ]
+block drop in log quick on if0 inet6 from <crowdsec6_blacklists> to any label "CrowdSec IPv6"
+  [ Evaluations: 3000      Packets: 7          Bytes: 700            States: 0     ]
+  [ Inserted: uid 0 pid 14219 State Creations: 0     ]
+block drop in log quick on if1 inet from <crowdsec_blacklists> to any label "CrowdSec IPv4"
+  [ Evaluations: 200000    Packets: 5000       Bytes: 225000         States: 0     ]
+  [ Inserted: uid 0 pid 14219 State Creations: 0     ]
+block drop in log quick on if1 inet6 from <crowdsec6_blacklists> to any label "CrowdSec IPv6"
+  [ Evaluations: 2000      Packets: 30         Bytes: 3000           States: 0     ]
+  [ Inserted: uid 0 pid 14219 State Creations: 0     ]
+block drop in log quick on if2 inet from <crowdsec_blacklists> to any label "CrowdSec IPv4"
+  [ Evaluations: 50000     Packets: 0          Bytes: 0              States: 0     ]
+  [ Inserted: uid 0 pid 14219 State Creations: 0     ]`
+
+	metrics := parseMetrics(strings.NewReader(metricsInput), []string{"crowdsec_blacklists", "crowdsec6_blacklists"})
+
+	assert.Equal(t, map[string]counter{
+		"crowdsec_blacklists":  {packets: 6000, bytes: 270000},
+		"crowdsec6_blacklists": {packets: 37, bytes: 3700},
+	}, metrics)
+}
