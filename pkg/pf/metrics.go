@@ -70,10 +70,11 @@ func parseMetrics(reader *strings.Reader, tables []string) map[string]counter {
 			bytes = 0
 		}
 
-		ret[table] = counter{
-			packets: packets,
-			bytes:   bytes,
-		}
+		// several rules can use the same table, for example one per interface
+		total := ret[table]
+		total.packets += packets
+		total.bytes += bytes
+		ret[table] = total
 	}
 
 	return ret
