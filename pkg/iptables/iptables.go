@@ -200,7 +200,7 @@ func (ipt *iptables) Add(decision *models.Decision) error {
 		return nil
 	}
 
-	if strings.Contains(*decision.Value, ":") {
+	if ipt.isIPv6(decision) {
 		if ipt.v6 == nil {
 			log.Debugf("not adding '%s' because ipv6 is disabled", *decision.Value)
 			return nil
@@ -237,7 +237,7 @@ func (ipt *iptables) ShutDown() error {
 func (ipt *iptables) Delete(decision *models.Decision) error {
 	done := false
 
-	if strings.Contains(*decision.Value, ":") {
+	if ipt.isIPv6(decision) {
 		if ipt.v6 == nil {
 			log.Debugf("not deleting '%s' because ipv6 is disabled", *decision.Value)
 			return nil
@@ -248,9 +248,7 @@ func (ipt *iptables) Delete(decision *models.Decision) error {
 		}
 
 		done = true
-	}
-
-	if strings.Contains(*decision.Value, ".") {
+	} else if _, mapped := unmapIPv4(*decision.Value); mapped || strings.Contains(*decision.Value, ".") {
 		if ipt.v4 == nil {
 			log.Debugf("not deleting '%s' because ipv4 is disabled", *decision.Value)
 			return nil
