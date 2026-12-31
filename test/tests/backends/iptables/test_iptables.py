@@ -16,6 +16,7 @@ CONFIG_PATH = SCRIPT_DIR.joinpath("crowdsec-firewall-bouncer.yaml")
 CONFIG_PATH_LOGGING = SCRIPT_DIR.joinpath("crowdsec-firewall-bouncer-logging.yaml")
 
 SET_NAME_IPV4 = "crowdsec-blacklists-0"
+SET_NAME_IPV4_MAPPED = "crowdsec-blacklists-1"  # created after SET_NAME_IPV4, for the same origin
 SET_NAME_IPV6 = "crowdsec6-blacklists-0"
 
 RULES_CHAIN_NAME = "CROWDSEC_CHAIN"
@@ -160,6 +161,32 @@ class TestIPTables(unittest.TestCase):
         elems = list(elems)
         self.assertEqual(elems[0][0], "123.45.67.12")
         self.assertLessEqual(abs(elems[0][1] - 200 * 60 * 60), 15)
+
+    def test_ipv4_mapped_decision(self):
+        # The LAPI sees two decisions here: they must not share an entry, nor go to the IPv6 set
+        plain = new_decision("192.0.2.1")
+        mapped = new_decision("::ffff:192.0.2.1")
+        mapped["duration"] = "5m"
+
+        self.lapi.ds.insert_decisions([plain])
+        sleep(3)
+        self.lapi.ds.insert_decisions([mapped])
+        sleep(3)
+
+        ((ip, timeout),) = get_set_elements(SET_NAME_IPV4, with_timeout=True)
+        self.assertEqual(ip, "192.0.2.1")
+        self.assertLessEqual(abs(timeout - 4 * 60 * 60), 15)
+
+        ((ip, timeout),) = get_set_elements(SET_NAME_IPV4_MAPPED, with_timeout=True)
+        self.assertEqual(ip, "192.0.2.1")
+        self.assertLessEqual(abs(timeout - 5 * 60), 15)
+
+        self.assertEqual(get_set_elements(SET_NAME_IPV6), set())
+
+        self.lapi.ds.delete_decision_by_id(mapped["id"])
+        sleep(3)
+        self.assertEqual(get_set_elements(SET_NAME_IPV4), {"192.0.2.1"})
+        self.assertEqual(get_set_elements(SET_NAME_IPV4_MAPPED), set())
 
 
 def get_set_elements(set_name, with_timeout=False):

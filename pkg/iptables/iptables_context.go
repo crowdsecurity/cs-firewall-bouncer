@@ -262,25 +262,19 @@ func (ctx *ipTablesContext) commit() error {
 			ok  bool
 		)
 
-		// Decisions coming from lists will have "lists" as origin, and the scenario will be the list name
-		// We use those to build a custom origin because we want to track metrics per list
-		// In case of other origin (crowdsec, cscli, ...), we do not really care about the scenario, it would be too noisy
-		origin := *decision.Origin
-		if origin == "lists" {
-			origin = origin + ":" + *decision.Scenario
-		}
+		key, value := ctx.setKeyAndValue(decision)
 
 		if ctx.ipsetContentOnly {
 			set = ctx.ipsets["ipset"]
 		} else {
-			set, ok = ctx.ipsets[origin]
+			set, ok = ctx.ipsets[key]
 			if !ok {
 				// No set for this origin, skip, as there's nothing to delete
 				continue
 			}
 		}
 
-		delCmd := fmt.Sprintf("del %s %s -exist\n", set.Name(), *decision.Value)
+		delCmd := fmt.Sprintf("del %s %s -exist\n", set.Name(), value)
 
 		log.Debugf("%s", delCmd)
 
@@ -302,28 +296,24 @@ func (ctx *ipTablesContext) commit() error {
 			ok  bool
 		)
 
-		origin := *decision.Origin
-
-		if origin == "lists" {
-			origin = origin + ":" + *decision.Scenario
-		}
+		key, value := ctx.setKeyAndValue(decision)
 
 		if ctx.ipsetContentOnly {
 			set = ctx.ipsets["ipset"]
 		} else {
-			set, ok = ctx.ipsets[origin]
+			set, ok = ctx.ipsets[key]
 
 			if !ok {
-				idx := slices.Index(ctx.originSetMapping, origin)
+				idx := slices.Index(ctx.originSetMapping, key)
 
 				if idx == -1 {
-					ctx.originSetMapping = append(ctx.originSetMapping, origin)
+					ctx.originSetMapping = append(ctx.originSetMapping, key)
 					idx = len(ctx.originSetMapping) - 1
 				}
 
 				setName := fmt.Sprintf("%s-%d", ctx.SetName, idx)
 
-				log.Infof("Using %s as set for origin %s", setName, origin)
+				log.Infof("Using %s as set for origin %s", setName, key)
 
 				set, err = ipsetcmd.NewIPSet(setName)
 				if err != nil {
@@ -350,20 +340,20 @@ func (ctx *ipTablesContext) commit() error {
 					continue
 				}
 
-				ctx.ipsets[origin] = set
+				ctx.ipsets[key] = set
 
 				if !ctx.ipsetContentOnly {
 					// Create the rule to use the set
-					ctx.createRule(set.Name(), origin)
+					ctx.createRule(set.Name(), key)
 				}
 			}
 		}
 
 		var addCmd string
 		if ctx.ipsetDisableTimeouts {
-			addCmd = fmt.Sprintf("add %s %s -exist\n", set.Name(), *decision.Value)
+			addCmd = fmt.Sprintf("add %s %s -exist\n", set.Name(), value)
 		} else {
-			addCmd = fmt.Sprintf("add %s %s timeout %d -exist\n", set.Name(), *decision.Value, int(banDuration.Seconds()))
+			addCmd = fmt.Sprintf("add %s %s timeout %d -exist\n", set.Name(), value, int(banDuration.Seconds()))
 		}
 
 		log.Debugf("%s", addCmd)
